@@ -1,14 +1,16 @@
 'use strict';
 
 /**
- * 日历 服务器版 1.2（HTTPS 域名 + PWA）
+ * 日历 服务器版 1.3（HTTPS 域名 + PWA + Altare KV 持久化）
  *
  * 本地开发服务器：静态文件 + /api/proxy + /api/session 一起跑，跟线上的同源结构一致。
  *
  *   node serve.js            默认 http://localhost:8787
  *   PORT=9000 node serve.js
- *   DATA_DIR=/data node serve.js   服务器端凭证保存目录（默认 ./data）
+ *   DATA_DIR=/data node serve.js   服务器端凭证保存目录（默认 ./data，文件存储时用）
  *   ACCESS_PASSWORD=xxx node serve.js   开启访问口令（HTTP Basic Auth，用户名默认 admin）
+ *   KV_URL / KV_NAMESPACE / KV_TOKEN   三个都设置后改用 Altare KV 保存凭证（重新部署不丢），
+ *                                      KV_URL 缺省 https://kv.altare.global；在 Altare 把 KV 连接到应用会自动注入
  *
  * 服务器版 /api/session（按设备独立保存）：
  *   每台设备第一次访问时，服务器通过 Set-Cookie 下发一个随机设备标识 hj_dev（HttpOnly，一年有效）。
@@ -40,6 +42,51 @@ const LEGACY_FILE = path.join(DATA_DIR, 'session.json');
 const ID_RE = /^[A-Za-z0-9_-]{6,}$/;
 
 const TRUST_PROXY = process.env.TRUST_PROXY === '1' || process.env.ALTARE === '1';
+
+/* ---------- 凭证存储后端：Altare KV（云端）或本地文件 ---------- */
+
+const KV_URL = (process.env.KV_URL || 'https://kv.altare.global').replace(/\/+$/, '');
+const KV_NAMESPACE = process.env.KV_NAMESPACE || '';
+const KV_TOKEN = process.env.KV_TOKEN || '';
+const USE_KV = Boolean(KV_NAMESPACE && KV_TOKEN);
+const KV_KEY = 'sessions.json'; // 整张设备表存成一个 JSON 值
+const KV_TIMEOUT_MS = Number(process.env.KV_TIMEOUT_MS) || 8000;
+const KV_BASE = USE_KV
+  ? KV_URL + '/v1/ns/' + encodeURIComponent(KV_NAMESPACE) + '/values/' + encodeURIComponent(KV_KEY)
+  : '';
+
+/** 读 KV 里的整张设备表；key 不存在返回 null，其他错误抛出（不能当成空表，否则会覆盖掉别的设备） */
+async function kvGetRaw() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), KV_TIMEOUT_MS);
+  try {
+    const res = await fetch(KV_BASE, {
+      headers: { Authorization: 'Bearer ' + KV_TOKEN },
+      signal: ctrl.signal,
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error('KV HTTP ' + res.status);
+    return await res.text();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function kvPutRaw(text) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), KV_TIMEOUT_MS);
+  try {
+    const res = await fetch(KV_BASE, {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer ' + KV_TOKEN, 'Content-Type': 'application/json' },
+      body: text,
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new Error('KV HTTP ' + res.status);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const DEVICE_COOKIE = 'hj_dev';
 const TOKEN_RE = /^[a-f0-9]{32}$/;
@@ -225,10 +272,10 @@ function sendJson(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
-/** 读取全部设备记录；文件不存在或损坏都当作空 */
-function loadSessions() {
+function parseSessions(raw) {
+  if (!raw) return {};
   try {
-    const obj = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    const obj = JSON.parse(raw);
     if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
   } catch (e) {
     /* 按空处理 */
@@ -236,11 +283,28 @@ function loadSessions() {
   return {};
 }
 
-/** 原子写入：先写临时文件再 rename，避免断电/崩溃留下半截 JSON */
-function saveSessions(map) {
+/** 读取全部设备记录；KV 模式下 KV 出错会抛出（由调用方回 500，避免拿空表覆盖） */
+async function loadSessions() {
+  if (USE_KV) {
+    return parseSessions(await kvGetRaw());
+  }
+  try {
+    return parseSessions(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+  } catch (e) {
+    return {};
+  }
+}
+
+/** KV 模式写 KV；文件模式原子写入（先写临时文件再 rename，避免断电/崩溃留下半截 JSON） */
+async function saveSessions(map) {
+  const text = JSON.stringify(map);
+  if (USE_KV) {
+    await kvPutRaw(text);
+    return;
+  }
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const tmp = SESSIONS_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(map), { mode: 0o600 });
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
   fs.renameSync(tmp, SESSIONS_FILE);
 }
 
@@ -266,7 +330,8 @@ function pruneSessions(map) {
 }
 
 /** 旧版用全局 session.json 保存的那种记录：转入 sessions.json 的 legacy 槽位，由第一台带口令打开的设备继承一次 */
-function migrateLegacy() {
+async function migrateLegacy() {
+  if (USE_KV) return; // KV 模式没有旧文件
   let raw = null;
   try {
     raw = JSON.parse(fs.readFileSync(LEGACY_FILE, 'utf8'));
@@ -276,15 +341,36 @@ function migrateLegacy() {
   if (!raw) return;
   try {
     const id = typeof raw.weiXinID === 'string' ? raw.weiXinID.trim() : '';
-    const map = pruneSessions(loadSessions());
+    const map = pruneSessions(await loadSessions());
     if (ID_RE.test(id) && !map[LEGACY_KEY]) {
       map[LEGACY_KEY] = { weiXinID: id, updatedAt: Number(raw.updatedAt) || Date.now() };
     }
-    saveSessions(map);
+    await saveSessions(map);
     fs.unlinkSync(LEGACY_FILE);
     console.log('旧全局绑定已转入待继承状态（' + LEGACY_KEY + '），首个打开的设备会自动继承一次');
   } catch (e) {
     console.log('迁移旧全局凭证失败：' + (e && e.message ? e.message : e));
+  }
+}
+
+/** 首次启用 KV 时，把本地 data/sessions.json 里的设备表搬到 KV（KV 为空才搬，失败不影响启动） */
+async function migrateLocalToKv() {
+  if (!USE_KV) return;
+  let raw = '';
+  try {
+    raw = fs.readFileSync(SESSIONS_FILE, 'utf8');
+  } catch (e) {
+    return; // 本地没有文件
+  }
+  try {
+    const existing = await kvGetRaw();
+    if (existing && parseSessions(existing) && Object.keys(parseSessions(existing)).length) return; // KV 已有数据，不覆盖
+    const map = pruneSessions(parseSessions(raw));
+    if (!Object.keys(map).length) return;
+    await saveSessions(map);
+    console.log('本地凭证表已迁移到 Altare KV（' + Object.keys(map).length + ' 条）');
+  } catch (e) {
+    console.log('本地凭证迁移到 KV 失败（不影响启动）：' + (e && e.message ? e.message : e));
   }
 }
 
@@ -308,7 +394,13 @@ function readBody(req, limit = 8 * 1024) {
 
 async function handleSession(req, res, device) {
   if (req.method === 'GET') {
-    const map = pruneSessions(loadSessions());
+    let map;
+    try {
+      map = pruneSessions(await loadSessions());
+    } catch (e) {
+      sendJson(res, 500, { ok: false, error: '读取凭证失败：' + (e && e.message ? e.message : e) });
+      return;
+    }
     let rec = map[device];
 
     // 旧版全局绑定：由升级后第一台打开页面的设备继承一次，之后其他设备都要各自粘贴
@@ -316,7 +408,7 @@ async function handleSession(req, res, device) {
       rec = map[device] = map[LEGACY_KEY];
       delete map[LEGACY_KEY];
       try {
-        saveSessions(map);
+        await saveSessions(map);
       } catch (e) {
         console.log('迁移旧全局凭证失败：' + (e && e.message ? e.message : e));
       }
@@ -344,10 +436,10 @@ async function handleSession(req, res, device) {
       return;
     }
     try {
-      const map = pruneSessions(loadSessions());
+      const map = pruneSessions(await loadSessions());
       map[device] = { weiXinID: id, updatedAt: Date.now() };
       pruneSessions(map);
-      saveSessions(map);
+      await saveSessions(map);
     } catch (e) {
       sendJson(res, 500, { ok: false, error: '保存失败：' + (e && e.message ? e.message : e) });
       return;
@@ -358,9 +450,9 @@ async function handleSession(req, res, device) {
 
   if (req.method === 'DELETE') {
     try {
-      const map = pruneSessions(loadSessions());
+      const map = pruneSessions(await loadSessions());
       delete map[device];
-      saveSessions(map);
+      await saveSessions(map);
     } catch (e) {
       sendJson(res, 500, { ok: false, error: '清空失败：' + (e && e.message ? e.message : e) });
       return;
@@ -409,7 +501,8 @@ function serveStatic(req, res) {
   });
 }
 
-migrateLegacy();
+migrateLegacy().catch((e) => console.log('迁移旧全局凭证失败：' + (e && e.message ? e.message : e)));
+migrateLocalToKv().catch(() => {});
 
 const server = http.createServer((req, res) => {
   if (!checkAccess(req, res)) return;
@@ -436,9 +529,11 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log('日历 服务器版 1.2  http://localhost:' + PORT);
+  console.log('日历 服务器版 1.3  http://localhost:' + PORT);
   console.log('代理自检        http://localhost:' + PORT + '/api/proxy?url=' +
     encodeURIComponent('https://jwxt.ecjtu.edu.cn/weixin/'));
-  console.log('凭证存储目录    ' + DATA_DIR + '（按设备独立保存）');
+  console.log('凭证存储        ' + (USE_KV
+    ? 'Altare KV（' + KV_URL + ' / ' + KV_NAMESPACE + ' / ' + KV_KEY + '，按设备独立保存）'
+    : DATA_DIR + '/sessions.json（按设备独立保存）'));
   console.log('访问口令        ' + (ACCESS_PASSWORD ? '已开启（用户名 ' + ACCESS_USER + '）' : '未开启（设置 ACCESS_PASSWORD 可开启）'));
 });

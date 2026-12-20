@@ -32,9 +32,19 @@ Caddyfile           Caddy 站点配置
 
 部署后拿到 `https://<应用名>.go.altare.global`，手机浏览器打开后「添加到主屏幕」。
 
-> 凭证保存：默认写到应用目录下的 `data/sessions.json`。每次重新部署代码会换新实例，
-> 旧的设备绑定会丢（重新粘贴一次教务链接即可）。需要跨部署保留，把 `DATA_DIR` 指到持久化位置，
-> 或接入 Altare KV（见下）。
+### 用 Altare KV 跨部署保留凭证（推荐）
+
+Altare App Hosting 每次重新部署会换新实例，本地磁盘上的 `data/sessions.json` 会丢。
+把 Altare 的 KV 命名空间连接到应用后，凭证改存 KV，重新部署不丢：
+
+1. 控制台 **Storage → KV → Create namespace**，名字随意（如 `calendar`）。
+2. 打开这个命名空间 → **Connect** 标签 → 选应用、访问权限选 Read and write → **Connect**。
+   Altare 会自动给应用加上 `KV_URL`、`KV_NAMESPACE`、`KV_TOKEN` 三个环境变量并重新部署。
+   （终端等价：`altr kv attach calendar <应用名>`）
+3. 重新部署完成后，`sessions.json` 这个键会出现在 KV 里，之后每次部署都保留。
+
+`KV_URL`、`KV_NAMESPACE`、`KV_TOKEN` 三个环境变量都设置时启用 KV；不设置时照旧写本地文件。
+首次启用时如果 KV 为空、本地 `data/sessions.json` 有数据，会自动搬一次到 KV。
 
 ## 本地运行
 
@@ -52,13 +62,15 @@ docker compose up -d
 
 - `app` 以只读方式挂进容器（`./app:/app:ro`），`./data` 挂到 `/data` 保存凭证，重建容器不丢。
 - 环境变量：`PORT`（默认 8787）、`DATA_DIR`（默认 `./data`）、`TRUST_PROXY=1`（在反向代理后信任 `X-Forwarded-*`）、
-  `ACCESS_PASSWORD`（设置后开启 HTTP Basic Auth 访问口令，用户名 `ACCESS_USER` 默认 `admin`）。
+  `ACCESS_PASSWORD`（设置后开启 HTTP Basic Auth 访问口令，用户名 `ACCESS_USER` 默认 `admin`）、
+  `KV_URL` / `KV_NAMESPACE` / `KV_TOKEN`（设置后改用 Altare KV 保存凭证）。
 - `Caddyfile` 里的域名按自己的改；Caddy 会自动向 Let's Encrypt 申请并续期证书，证书数据在 `./caddy/`。
 
 ## 数据与隐私
 
-- 绑定教务链接后，凭证按设备独立保存在 `DATA_DIR/sessions.json`（每台设备一个 `hj_dev` Cookie，一年有效），
-  180 天未更新自动清理；解除绑定只清当前设备。
+- 绑定教务链接后，凭证按设备独立保存（每台设备一个 `hj_dev` Cookie，一年有效），
+  180 天未更新自动清理；解除绑定只清当前设备。存储位置：设置 KV 环境变量时是 Altare KV 的
+  `sessions.json` 键，否则是 `DATA_DIR/sessions.json`。
 - `/data/*` 不允许被当静态文件访问。
 - 非官方应用，课表数据来自学校教务微信端接口，接口随时可能变。
 
