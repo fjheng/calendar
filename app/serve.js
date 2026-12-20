@@ -39,6 +39,8 @@ const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
 const LEGACY_FILE = path.join(DATA_DIR, 'session.json');
 const ID_RE = /^[A-Za-z0-9_-]{6,}$/;
 
+const TRUST_PROXY = process.env.TRUST_PROXY === '1' || process.env.ALTARE === '1';
+
 const DEVICE_COOKIE = 'hj_dev';
 const TOKEN_RE = /^[a-f0-9]{32}$/;
 const LEGACY_KEY = 'legacy'; // 旧版全局绑定迁移到按设备保存时的临时标记
@@ -66,7 +68,7 @@ function safeEqual(a, b) {
 
 function clientIp(req) {
   // 只有明确在反向代理（Caddy/Nginx）后面才信任 X-Forwarded-For，否则可被伪造绕过限流
-  if (process.env.TRUST_PROXY === '1') {
+  if (TRUST_PROXY) {
     const xff = req.headers['x-forwarded-for'];
     if (typeof xff === 'string' && xff) return xff.split(',')[0].trim();
   }
@@ -157,7 +159,7 @@ function parseCookies(req) {
 }
 
 function isHttps(req) {
-  if (process.env.TRUST_PROXY === '1') {
+  if (TRUST_PROXY) {
     const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
     if (proto) return proto === 'https';
   }
@@ -433,7 +435,7 @@ const server = http.createServer((req, res) => {
   serveStatic(req, res);
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, '0.0.0.0', () => {
   console.log('日历 服务器版 1.2  http://localhost:' + PORT);
   console.log('代理自检        http://localhost:' + PORT + '/api/proxy?url=' +
     encodeURIComponent('https://jwxt.ecjtu.edu.cn/weixin/'));

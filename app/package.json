@@ -8,6 +8,6 @@
   },
   "scripts": {
     "dev": "node serve.js",
-    "icons": "node -e \"require('child_process').execSync('python tools/make_icons.py',{stdio:'inherit'})\""
+    "start": "node serve.js"
   }
 }

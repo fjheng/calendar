@@ -1,0 +1,12 @@
+{
+  "name": "calendar",
+  "version": "1.2.0",
+  "private": true,
+  "description": "日历：学校教务课表的第三方客户端（网页版 PWA）",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node app/serve.js"
+  }
+}

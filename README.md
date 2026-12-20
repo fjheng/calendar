@@ -1,7 +1,7 @@
 # 日历
 
-学校教务课表的第三方客户端（网页版 PWA）。单文件前端 + 一个 Node 小服务，
-不引第三方依赖，放进容器即可在服务器上运行，手机浏览器「添加到主屏幕」后全屏使用。
+学校教务课表的第三方客户端（网页版 PWA）。单文件前端 + 一个 Node 小服务，零第三方依赖，
+部署到公网后手机浏览器「添加到主屏幕」即可全屏使用。
 
 ## 目录
 
@@ -14,18 +14,37 @@ app/
 ├── sw.js           离线缓存
 ├── icons/          180 / 192 / 512 图标
 └── package.json
-docker-compose.yml  容器编排：应用（node:22-alpine）+ Caddy（自动 HTTPS）
+package.json        启动入口（npm start → node app/serve.js）
+Procfile            Altare 等平台识别用：web: node app/serve.js
+docker-compose.yml  自建服务器容器编排：应用（node:22-alpine）+ Caddy（自动 HTTPS）
 Caddyfile           Caddy 站点配置
 ```
+
+## 部署到 Altare（App Hosting）
+
+仓库根目录已有 `package.json` 和 `Procfile`，Altare 会自动识别为 Node.js 应用：
+
+- 运行时：Node.js 24（默认即可）
+- 根目录：`./`
+- 构建命令：留空（无第三方依赖，不需要安装）
+- 启动命令：`node app/serve.js`（或由 `Procfile` 自动带出）
+- 应用监听 `0.0.0.0:$PORT`；`ALTARE=1` 时自动信任 `X-Forwarded-*`，HTTPS 下 Cookie 带 `Secure`
+
+部署后拿到 `https://<应用名>.go.altare.global`，手机浏览器打开后「添加到主屏幕」。
+
+> 凭证保存：默认写到应用目录下的 `data/sessions.json`。每次重新部署代码会换新实例，
+> 旧的设备绑定会丢（重新粘贴一次教务链接即可）。需要跨部署保留，把 `DATA_DIR` 指到持久化位置，
+> 或接入 Altare KV（见下）。
 
 ## 本地运行
 
 ```bash
-cd app
-node serve.js          # http://localhost:8787
+npm start              # http://localhost:8787
+# 或
+cd app && node serve.js
 ```
 
-## 容器部署
+## 自建服务器容器部署
 
 ```bash
 docker compose up -d
