@@ -1,0 +1,5 @@
+# 源码进仓库统一 LF
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary

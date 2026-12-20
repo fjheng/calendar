@@ -1,0 +1,12 @@
+# 服务器端按设备保存的教务凭证（不要提交）
+/data/
+app/data/
+
+# Caddy 自动申请的 TLS 证书与配置
+/caddy/
+
+# 依赖与系统文件
+node_modules/
+.DS_Store
+Thumbs.db
+*.log

@@ -1,0 +1,51 @@
+services:
+  huajiao-calendar:
+    image: node:22-alpine
+    container_name: huajiao-calendar
+    restart: unless-stopped
+    working_dir: /app
+    command: ["node", "serve.js"]
+    environment:
+      - NODE_ENV=production
+      - PORT=8787
+      - DATA_DIR=/data
+      # 在 Caddy 反向代理后面：信任 X-Forwarded-For / X-Forwarded-Proto（HTTPS 下 Cookie 自动带 Secure）
+      - TRUST_PROXY=1
+    expose:
+      - "8787"
+    volumes:
+      - ./app:/app:ro
+      # 服务器端保存的教务凭证（sessions.json，按设备独立）放这里，容器重建不丢
+      - ./data:/data
+    networks:
+      - web
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: huajiao-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # 自动申请的 TLS 证书与 ACME 账户持久化，重建容器不用重新签发
+      - ./caddy/data:/data
+      - ./caddy/config:/config
+    networks:
+      - web
+    depends_on:
+      - huajiao-calendar
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  web:

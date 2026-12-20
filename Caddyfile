@@ -1,0 +1,18 @@
+# 日历 HTTPS 入口：Caddy 自动向 Let's Encrypt 申请并续期证书
+# 访问 https://2026fang.bond  →  反代到容器 huajiao-calendar:8787
+2026fang.bond {
+	encode zstd gzip
+	# 只走 HTTPS：浏览器记住一年，避免误走 80 端口（80 未备案会被阿里云拦截）
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy huajiao-calendar:8787
+}
+
+# www 前缀统一跳到主域名
+www.2026fang.bond {
+	redir https://2026fang.bond{uri} permanent
+}
+
+# 旧 IP 地址（历史书签）统一跳转到 HTTPS 域名，不再单独提供入口
+http://182.92.225.218 {
+	redir https://2026fang.bond{uri} permanent
+}
