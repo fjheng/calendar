@@ -5,7 +5,7 @@
  * 数据本来就存在 localStorage 里，断网打开还能看上次的课表。
  */
 
-const CACHE = 'calendar-1.3';
+const CACHE = 'calendar-1.4';
 
 const SHELL = [
   './',

@@ -1,9 +1,9 @@
 'use strict';
 
 /**
- * 日历 服务器版 1.3（HTTPS 域名 + PWA + Altare KV 持久化）
+ * 日历 服务器版 1.4（HTTPS 域名 + PWA + Altare KV 持久化 + /api/image）
  *
- * 本地开发服务器：静态文件 + /api/proxy + /api/session 一起跑，跟线上的同源结构一致。
+ * 本地开发服务器：静态文件 + /api/proxy + /api/image + /api/session 一起跑，跟线上的同源结构一致。
  *
  *   node serve.js            默认 http://localhost:8787
  *   PORT=9000 node serve.js
@@ -33,6 +33,7 @@ const url = require('url');
 const crypto = require('crypto');
 
 const proxyHandler = require('./api/proxy.js');
+const runImage = proxyHandler.imageHandler;
 
 const ROOT = __dirname;
 const PORT = Number(process.env.PORT) || 8787;
@@ -515,6 +516,16 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (req.url.startsWith('/api/image')) {
+    Promise.resolve(runImage(req, res)).catch((err) => {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      }
+      res.end(JSON.stringify({ ok: false, error: String(err && err.message ? err.message : err) }));
+    });
+    return;
+  }
   if (req.url.startsWith('/api/proxy')) {
     Promise.resolve(runProxy(req, res)).catch((err) => {
       if (!res.headersSent) {
@@ -529,9 +540,10 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log('日历 服务器版 1.3  http://localhost:' + PORT);
+  console.log('日历 服务器版 1.4  http://localhost:' + PORT);
   console.log('代理自检        http://localhost:' + PORT + '/api/proxy?url=' +
     encodeURIComponent('https://jwxt.ecjtu.edu.cn/weixin/'));
+  console.log('图片代理        /api/image?url=...（校历图片等二进制内容）');
   console.log('凭证存储        ' + (USE_KV
     ? 'Altare KV（' + KV_URL + ' / ' + KV_NAMESPACE + ' / ' + KV_KEY + '，按设备独立保存）'
     : DATA_DIR + '/sessions.json（按设备独立保存）'));

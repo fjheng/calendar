@@ -1035,6 +1035,59 @@ div.section {
   -webkit-user-drag: none;
   -webkit-touch-callout: none;
 }
+/* 图片还没下载完时给个占位高度，避免整页只有一条细线、看不出在加载 */
+.cal-wrap img:not(.is-loaded) {
+  min-height: 240px;
+}
+.cal-wrap.loading::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -13px;
+  border-radius: 50%;
+  border: 2.5px solid var(--border);
+  border-top-color: var(--accent);
+  animation: cal-spin 0.8s linear infinite;
+}
+.cal-wrap {
+  position: relative;
+}
+@keyframes cal-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+/* 校历页里的轻提示条：图片加载慢/失败时给一行说明和重试入口 */
+.cal-tip {
+  margin: 0 14px 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+.cal-tip .ct-text {
+  flex: 1;
+  min-width: 0;
+}
+.cal-tip button {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 /* 缩放按钮：固定在右下角、导航条上方。
    元素放在 #app 内部，切换到别的页面时会被整体覆盖掉，不会残留 */
 /* ---------- Toast ---------- */
@@ -8197,8 +8250,12 @@ function writeCache(raw) {
   }
 }
 
-/** 图片统一走代理，避免设备不信任教务站证书导致加载失败 */
-function proxied(raw) {
+/**
+ * 图片统一走 /api/image 代理（服务器端取图再回传），避免设备不信任教务站证书导致加载失败。
+ * 3.3 的网页版把图片地址直接写成 /api/image，但网页版服务端一直没实现这个路由（只有安卓
+ * WebView 拦了 /api/image），所以公网/Altare 部署后校历页必然空白——1.4 补上了这个路由。
+ */
+function imgUrl(raw) {
   return `/api/image?url=${encodeURIComponent(raw)}`;
 }
 
@@ -8466,15 +8523,20 @@ function mount(root, ctx) {
     back: true,
     actions: `<button class="icon-btn" id="btn-more" title="更多">${icon.more}</button>`,
     content: `
-      <div id="stage"></div>`,
+      <div id="stage"></div>
+      <div id="cal-tip"></div>`,
   });
 
   const stage = root.querySelector('#stage');
+  const tipBox = root.querySelector('#cal-tip');
   const moreBtn = root.querySelector('#btn-more');
 
   let raw = '';
   let zoom = null;
   let fullEl = null;
+  // 每次 load 的序号：连续点刷新/重试时只认最后一次的结果，旧请求晚回来直接丢掉
+  let loadSeq = 0;
+  let loading = false;
 
   // ---------- 全屏看图 ----------
 
@@ -8498,7 +8560,7 @@ function mount(root, ctx) {
     const el = document.createElement('div');
     el.className = 'cal-full';
     el.innerHTML = `
-      <img id="cf-img" src="${escapeHtml(proxied(raw))}" alt="校历" />
+      <img id="cf-img" src="${escapeHtml(imgUrl(raw))}" alt="校历" />
       <button class="cf-close" id="cf-close" aria-label="关闭">${icon.close}</button>
       <div class="cf-hint">双指缩放 · 双击还原</div>`;
     root.appendChild(el);
@@ -8510,14 +8572,50 @@ function mount(root, ctx) {
     window.__hjOverlayBack = backFromFull;
   }
 
+  // ---------- 提示条 ----------
+
+  function clearTip() {
+    tipBox.innerHTML = '';
+  }
+
+  /** 图片加载失败 / 加载慢时在图片下面给一行说明，带「重试」按钮 */
+  function showTip(text, retryLabel) {
+    tipBox.innerHTML = `
+      <div class="cal-tip">
+        <div class="ct-text">${escapeHtml(text)}</div>
+        <button id="cal-tip-retry">${escapeHtml(retryLabel || '重试')}</button>
+      </div>`;
+    tipBox.querySelector('#cal-tip-retry')?.addEventListener('click', () => load(true));
+  }
+
   // ---------- 三种状态 ----------
 
+  /**
+   * 上屏。src 走 /api/image；图片加载完成前显示转圈占位，失败则给出说明 + 重试。
+   * 教务站偶尔会抽风回 502/超时，以前这时图片区就一片空白，看着像「打不开」。
+   */
   function show(src) {
+    clearTip();
     stage.innerHTML = `
-      <div class="cal-wrap" id="cal-wrap">
+      <div class="cal-wrap loading" id="cal-wrap">
         <img id="cal-img" src="${escapeHtml(src)}" alt="校历" />
       </div>`;
-    zoom = attachZoom(stage.querySelector('#cal-wrap'), stage.querySelector('#cal-img'), {
+    const wrap = stage.querySelector('#cal-wrap');
+    const img = stage.querySelector('#cal-img');
+
+    // 长按保存（网页版）：去掉 touch-callout 限制后系统菜单能存图
+    img.addEventListener('load', () => {
+      wrap.classList.remove('loading');
+      img.classList.add('is-loaded');
+      clearTip();
+    });
+    img.addEventListener('error', () => {
+      wrap.classList.remove('loading');
+      // 教务站证书链不全：个别设备上代理也救不了时，让用户知道发生了什么
+      showTip('校历图片加载失败，可能是教务系统暂时不可用', '重试');
+    });
+
+    zoom = attachZoom(wrap, img, {
       // 没放大时点一下进全屏；已经放大了就当成在看细节，别乱跳
       onTap: () => {
         if (!zoom || zoom.scale <= MIN_SCALE + 0.001) openFull();
@@ -8527,6 +8625,7 @@ function mount(root, ctx) {
 
   function showLoading() {
     zoom = null;
+    clearTip();
     stage.innerHTML = `<div class="skeleton" style="margin:14px">
       <div class="sk-line" style="width:40%"></div>
       <div class="sk-line" style="width:100%;height:180px"></div>
@@ -8580,6 +8679,41 @@ function mount(root, ctx) {
     });
   }
 
+  /** 网页版保存图片：拉 blob 触发下载；iOS Safari 没有 download 就新窗口打开原图让用户长按保存 */
+  async function saveOnWeb() {
+    const url = imgUrl(raw);
+    const name = `${IMG_NAME}-${new Date().toISOString().slice(0, 10)}.png`;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const blob = await res.blob();
+      const file = new File([blob], name, { type: blob.type || 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: name });
+          toast('已调起保存');
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        URL.revokeObjectURL(a.href);
+        a.remove();
+      }, 1000);
+      toast('已开始保存图片');
+    } catch (err) {
+      // 兜底：直接开原图，长按保存
+      const w = window.open(url, '_blank');
+      if (!w) toast('长按图片即可保存到相册');
+    }
+  }
+
   function act(name) {
     if (name === 'full') {
       openFull();
@@ -8599,12 +8733,16 @@ function mount(root, ctx) {
       return;
     }
     if (name === 'save') {
-      const r = native.saveImage(raw, IMG_NAME);
-      if (r.ok) {
-        toast('正在保存…');
+      if (native.available()) {
+        const r = native.saveImage(raw, IMG_NAME);
+        if (r.ok) {
+          toast('正在保存…');
+          return;
+        }
+        toast(r.reason === 'unavailable' ? '长按图片即可保存到相册' : '保存失败，请稍后再试');
         return;
       }
-      toast(r.reason === 'unavailable' ? '长按图片即可保存到相册' : '保存失败，请稍后再试');
+      saveOnWeb();
     }
   }
 
@@ -8615,29 +8753,35 @@ function mount(root, ctx) {
   /** force=false 先用缓存立刻上屏；force=true 忽略缓存重新拉（菜单里的「刷新」） */
   async function load(force) {
     closeMenu();
+    const seq = ++loadSeq;
     if (!force) {
       const cached = readCache();
       if (cached && cached.raw) {
         raw = cached.raw;
-        show(proxied(raw));
+        show(imgUrl(raw));
         return;
       }
     }
+    loading = true;
     showLoading();
     try {
       const src = await fetchAcademicCalendarImage();
+      if (seq !== loadSeq) return;
       raw = src;
       writeCache(raw);
-      show(proxied(raw));
+      show(imgUrl(raw));
       if (force) toast('已刷新');
     } catch (err) {
+      if (seq !== loadSeq) return;
       // 手上还有旧图就先顶着，不把整页变成错误页
       if (raw) {
-        show(proxied(raw));
+        show(imgUrl(raw));
         toast('刷新失败，先显示缓存图片');
       } else {
         showError(err.message || '未知错误');
       }
+    } finally {
+      if (seq === loadSeq) loading = false;
     }
   }
 
@@ -8664,7 +8808,7 @@ const { prefs } = __mods["prefs"];
 const { icon, escapeHtml, layout, toast, confirmSheet } = __mods["ui"];
 
 const GITHUB_URL = 'https://github.com/fjheng/calendar';
-const APP_VERSION = '1.3';
+const APP_VERSION = '1.4';
 
 const MODE_TEXT = { system: '跟随系统', light: '日间', dark: '夜间' };
 

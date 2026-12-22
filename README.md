@@ -78,7 +78,8 @@ docker compose up -d
 
 | 路径 | 说明 |
 | --- | --- |
-| `GET /api/proxy?url=...` | 转发教务页面，只允许 `https://jwxt.ecjtu.edu.cn/weixin/` |
+| `GET /api/proxy?url=...` | 转发教务页面（HTML），只允许 `https://jwxt.ecjtu.edu.cn/weixin/` |
+| `GET /api/image?url=...` | 转发教务站的图片（校历原图等），原样回传图片字节，白名单同 `/api/proxy` |
 | `GET /api/session` | 取回当前设备保存的 `weiXinID` |
 | `POST /api/session` | 保存当前设备的 `weiXinID`（`{ "weiXinID": "..." }`） |
 | `DELETE /api/session` | 清空当前设备的记录 |

@@ -32,6 +32,9 @@ const agent = new https.Agent({
   maxSockets: 8,
 });
 
+// 校历原图这类图片（当前是 300KB 上下，限制放宽到 12MB 兜底）
+const MAX_BODY_BYTES = 12 * 1024 * 1024;
+
 function requestOnce(target) {
   return new Promise((resolve, reject) => {
     let url;
@@ -57,7 +60,15 @@ function requestOnce(target) {
       },
       (res) => {
         const chunks = [];
-        res.on('data', (c) => chunks.push(c));
+        let size = 0;
+        res.on('data', (c) => {
+          size += c.length;
+          if (size > MAX_BODY_BYTES) {
+            req.destroy(new Error('教务系统返回内容过大'));
+            return;
+          }
+          chunks.push(c);
+        });
         res.on('end', () =>
           resolve({
             status: res.statusCode || 0,
@@ -104,6 +115,72 @@ function checkTarget(raw) {
   if (url.hostname !== ALLOW_HOST) return '目标地址不在白名单内';
   if (!url.pathname.startsWith(ALLOW_PATH_PREFIX)) return '目标地址不在白名单内';
   return null;
+}
+
+/**
+ * 取教务站的二进制内容（校历图片等），原样回给前端。
+ * 用法： GET /api/image?url=https%3A%2F%2Fjwxt.ecjtu.edu.cn%2Fweixin%2Fimgs%2Fxiaoli%2Fxiaoli_xia.png
+ * 返回： 图片字节 + 原 Content-Type；失败返回 JSON {ok:false,error}
+ * 注意：这是 /api/proxy 的旁路，不带 url 参数找不到校历页时前端可以退回 /api/proxy 拿页面。
+ */
+async function imageHandler(req, res) {
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.statusCode = 405;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false, error: '只支持 GET' }));
+    return;
+  }
+
+  let raw = '';
+  try {
+    const parsed = new URL(req.url, 'http://localhost');
+    raw = parsed.searchParams.get('url') || '';
+  } catch (e) {
+    raw = '';
+  }
+
+  if (!raw) {
+    res.statusCode = 400;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false, error: '缺少 url 参数' }));
+    return;
+  }
+
+  const bad = checkTarget(raw);
+  if (bad) {
+    res.statusCode = 400;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false, error: bad }));
+    return;
+  }
+
+  try {
+    const result = await fetchFollowing(raw);
+    if (result.status < 200 || result.status >= 300) {
+      res.statusCode = 502;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ ok: false, error: '教务系统返回 HTTP ' + result.status }));
+      return;
+    }
+    // 教务站有时回 application/octet-stream / text/html 包着图片，按扩展名兜底成真正的图片类型
+    let mime = String(result.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (!mime || mime === 'application/octet-stream' || mime === 'text/html' || mime === 'text/plain') {
+      const ext = (new URL(raw).pathname.match(/\.([a-z0-9]+)$/i) || [])[1];
+      const byExt = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml' };
+      mime = byExt[String(ext || '').toLowerCase()] || 'application/octet-stream';
+    }
+    res.statusCode = 200;
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Length', String(result.body.length));
+    res.end(req.method === 'HEAD' ? undefined : result.body);
+  } catch (err) {
+    const message = err && err.message ? err.message : String(err || '未知错误');
+    res.statusCode = 502;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false, error: '网络请求失败：' + message }));
+  }
 }
 
 module.exports = async (req, res) => {
@@ -158,3 +235,5 @@ module.exports = async (req, res) => {
     res.status(502).json({ ok: false, error: '网络请求失败：' + message });
   }
 };
+
+module.exports.imageHandler = imageHandler;
